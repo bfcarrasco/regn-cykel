@@ -28,11 +28,13 @@ pub struct Route {
 
 pub struct Router {
     cache: Mutex<Option<(Instant, Route)>>,
+    /// Mellempunkter (lat, lon), fx for at tvinge ruten ad en bestemt cykelsti
+    via: Vec<(f64, f64)>,
 }
 
 impl Router {
-    pub fn new() -> Self {
-        Self { cache: Mutex::new(None) }
+    pub fn new(via: Vec<(f64, f64)>) -> Self {
+        Self { cache: Mutex::new(None), via }
     }
 
     pub async fn get(&self, http: &reqwest::Client, from: &Place, to: &Place) -> Route {
@@ -42,10 +44,10 @@ impl Router {
                 return r.clone();
             }
         }
-        let url = format!(
-            "https://routing.openstreetmap.de/routed-bike/route/v1/driving/{},{};{},{}?overview=full&geometries=geojson",
-            from.lon, from.lat, to.lon, to.lat
-        );
+        let mut pts = vec![format!("{},{}", from.lon, from.lat)];
+        pts.extend(self.via.iter().map(|(lat, lon)| format!("{lon},{lat}")));
+        pts.push(format!("{},{}", to.lon, to.lat));
+        let url = format!("https://routing.openstreetmap.de/routed-bike/route/v1/driving/{}?overview=full&geometries=geojson", pts.join(";"));
         let fetched = async {
             let o: Osrm = http.get(url).header("User-Agent", USER_AGENT).timeout(Duration::from_secs(8)).send().await.ok()?.json().await.ok()?;
             let c = &o.routes.first()?.geometry.coordinates;

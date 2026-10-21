@@ -202,7 +202,7 @@ async fn main() {
         http: http_client(),
         radar: radar::Radar::new(center),
         model: model::Model::new(),
-        router: route::Router::new(),
+        router: route::Router::new(cfg.via.clone()),
         csp: HeaderValue::from_str(&csp).expect("csp"),
         plan_cache: Mutex::new(HashMap::new()),
         assets,

@@ -6,6 +6,19 @@ pub struct Config {
     pub speed_kmh: u8,
     pub work: Place,
     pub home: Place,
+    /// Mellempunkter (lat, lon) som ruten skal igennem, fra arbejde mod hjem. ROUTE_VIA="lat,lon;lat,lon"
+    pub via: Vec<(f64, f64)>,
+}
+
+fn env_via() -> Vec<(f64, f64)> {
+    std::env::var("ROUTE_VIA")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|p| {
+            let (a, b) = p.trim().split_once(',')?;
+            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+        })
+        .collect()
 }
 
 fn env_f(key: &str, d: f64) -> f64 {
@@ -23,6 +36,7 @@ impl Config {
             work: Place { name: env_s("WORK_NAME", "Innovation Living"), lat: env_f("WORK_LAT", 56.486993), lon: env_f("WORK_LON", 10.055539) },
             // Standard er Randers centrum. Den rigtige adresse sættes kun i .env på serveren.
             home: Place { name: env_s("HOME_NAME", "Hjem"), lat: env_f("HOME_LAT", 56.4607), lon: env_f("HOME_LON", 10.0364) },
+            via: env_via(),
         }
     }
     pub fn center(&self) -> (f64, f64) {

@@ -1,8 +1,20 @@
 {
   "name": "regn-cykel",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "scripts": { "start": "node server.js" },
-  "engines": { "node": ">=20" }
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node src/server.ts",
+    "check": "tsc --noEmit",
+    "backtest": "node src/backtest.ts"
+  },
+  "dependencies": {
+    "h5wasm": "^0.10.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "leaflet": "^1.9.4",
+    "typescript": "^5.9.0"
+  }
 }

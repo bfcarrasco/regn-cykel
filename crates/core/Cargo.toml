@@ -1,0 +1,14 @@
+[package]
+name = "regn-core"
+description = "Fælles kerne: geo, DMI-radarprojektion, nowcast-matematik og API-typer (bruges af server og WASM)."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bitcode.workspace = true
+serde = { workspace = true, optional = true }
+
+[features]
+serde = ["dep:serde"]

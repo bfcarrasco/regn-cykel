@@ -1,5 +1,7 @@
-node_modules
+target
+crates/web/dist
 .git
+rust-toolchain.toml
 *.md
 .env
 

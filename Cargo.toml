@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/server", "crates/web"]
+default-members = ["crates/core", "crates/server"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.99"
+version = "3.0.0"
+license = "MIT"
+
+[workspace.dependencies]
+regn-core = { path = "crates/core" }
+bitcode = { version = "0.6.9", default-features = false, features = ["derive", "std"] }
+serde = { version = "1", features = ["derive"] }
+
+# Server: maks hastighed. Fat LTO, én codegen-enhed, ingen unwinding.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+
+# Leptos-UI'en optimeres for størrelse; radar-matematikken (regn-core) beholder opt-level 3.
+[profile.release.package.regn-web]
+opt-level = "z"
+
+[profile.dev.package."*"]
+opt-level = 2

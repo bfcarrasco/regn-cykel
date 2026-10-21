@@ -23,3 +23,7 @@ Node 24+ (kører TypeScript direkte). Eneste runtime-afhængighed: `h5wasm` (læ
 
 ## Deploy
 xCloud: Deploy via Git (Docker Compose) med push-to-deploy. Hvert push til `main` bygger og genstarter containeren automatisk. Miljøvariabler sættes i xCloud.
+
+## Opdatering
+Ret koden, commit og push til `main`. xCloud bygger og genstarter automatisk (push-to-deploy via GitHub-webhook).
+

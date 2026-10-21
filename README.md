@@ -22,4 +22,4 @@ Node 24+ (kører TypeScript direkte). Eneste runtime-afhængighed: `h5wasm` (læ
 `PORT`, `SPEED_KMH`, `HOME_NAME`, `HOME_LAT`, `HOME_LON`, `WORK_NAME`, `WORK_LAT`, `WORK_LON`. Se `.env.example`.
 
 ## Deploy
-xCloud: Docker Compose fra `docker-compose.yml`, som bygger direkte fra dette repo.
+xCloud: Deploy via Git (Docker Compose) med push-to-deploy. Hvert push til `main` bygger og genstarter containeren automatisk. Miljøvariabler sættes i xCloud.

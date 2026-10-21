@@ -18,7 +18,13 @@ cd crates/web && trunk build --release   # frontend -> crates/web/dist
 cargo run --release -p regn-server        # http://localhost:3000
 cargo test
 ```
-Miljøvariabler: `PORT`, `SPEED_KMH`, `HOME_NAME`, `HOME_LAT`, `HOME_LON`, `WORK_NAME`, `WORK_LAT`, `WORK_LON`.
+Miljøvariabler: `PORT`, `SPEED_KMH`, `HOME_NAME`, `HOME_LAT`, `HOME_LON`, `WORK_NAME`, `WORK_LAT`, `WORK_LON`, `ROUTE_VIA` (mellempunkter `lat,lon;lat,lon` fra arbejde mod hjem).
+
+## Backtest
+Måler nowcastens træfsikkerhed på de seneste ~3,5 timers DMI-radar mod en prognose uden bevægelse:
+```
+docker exec xcloud-site-260887-regn-cykel-1 /regn-server backtest
+```
 
 ## Deploy
 xCloud: Deploy via Git (Docker Compose) med push-to-deploy. Hvert push til `main` bygger og genstarter automatisk. Slut-imaget er `FROM scratch` med én statisk binær.

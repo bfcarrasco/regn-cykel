@@ -81,7 +81,7 @@ impl Radar {
         Self { c0, r0, center, snap: ArcSwap::from_pointee(Snapshot::default()), error: Default::default() }
     }
 
-    async fn list(&self, http: &reqwest::Client, limit: usize) -> Result<Vec<(String, i64, u8, String)>, String> {
+    pub(crate) async fn list(&self, http: &reqwest::Client, limit: usize) -> Result<Vec<(String, i64, u8, String)>, String> {
         let url = format!("{API}/collections/composite/items?limit={limit}&sortorder=datetime,DESC");
         let items: Items = http.get(url).header("Accept", "application/json").send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
         let mut out: Vec<_> = items
@@ -148,7 +148,7 @@ impl Radar {
     }
 }
 
-async fn fetch(http: reqwest::Client, c0: i32, r0: i32, id: String, t: i64, scan: u8, href: String) -> Result<Frame, String> {
+pub(crate) async fn fetch(http: reqwest::Client, c0: i32, r0: i32, id: String, t: i64, scan: u8, href: String) -> Result<Frame, String> {
     let bytes = http.get(&href).header("User-Agent", USER_AGENT).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?;
     // HDF5-afkodning er CPU-arbejde: flyt den væk fra async-tråden.
     tokio::task::spawn_blocking(move || decode(bytes.to_vec(), c0, r0).map(|raw| Frame { id, t, scan, down: radar::downsample(&raw), raw }))

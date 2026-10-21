@@ -1,5 +1,6 @@
 //! Regn·cykel server: axum + tokio. Én binær med API, radar og indlejret WASM-frontend.
 mod assets;
+mod backtest;
 mod config;
 mod model;
 mod plan;
@@ -191,6 +192,10 @@ async fn main() {
     let cfg = config::Config::from_env();
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
         healthcheck(cfg.port);
+    }
+    if std::env::args().nth(1).as_deref() == Some("backtest") {
+        backtest::run(&cfg).await;
+        return;
     }
     let assets = assets::load();
     let csp = format!(

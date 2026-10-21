@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b1220">
+<title>Regn-cykel</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --bg:#0b1220; --card:#121b2e; --line:#22304d; --txt:#e8eefc; --mut:#8fa1c4; --dry:#2ecc71; --light:#f1c40f; --wet:#e74c3c; --acc:#4cc9f0; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--txt); font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  .app { display:grid; grid-template-columns: minmax(0,1.25fr) minmax(340px,0.75fr); height:100vh; }
+  #map { height:100%; min-height:300px; background:#0e1626; }
+  .side { overflow:auto; padding:14px; display:flex; flex-direction:column; gap:12px; border-left:1px solid var(--line); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; }
+  h1 { font-size:15px; margin:0; font-weight:600; color:var(--mut); letter-spacing:.04em; text-transform:uppercase; }
+  .top { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .seg button { background:transparent; color:var(--mut); border:0; padding:7px 12px; cursor:pointer; font:inherit; }
+  .seg button.on { background:var(--acc); color:#06121f; font-weight:600; }
+  .hero .big { font-size:34px; font-weight:700; line-height:1.1; margin:4px 0; }
+  .hero .sub { color:var(--mut); }
+  .hero.dry { border-color:var(--dry); } .hero.light { border-color:var(--light); } .hero.wet { border-color:var(--wet); }
+  .pill { display:inline-block; padding:2px 9px; border-radius:99px; font-size:12px; font-weight:600; color:#06121f; }
+  .pill.dry { background:var(--dry); } .pill.light { background:var(--light); } .pill.wet { background:var(--wet); }
+  .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; }
+  .kv .k { color:var(--mut); font-size:12px; } .kv .v { font-size:20px; font-weight:600; }
+  .chart { display:flex; align-items:flex-end; gap:2px; height:110px; margin-top:8px; }
+  .bar { flex:1; min-width:3px; border-radius:3px 3px 0 0; cursor:pointer; position:relative; opacity:.9; }
+  .bar.sel { outline:2px solid #fff; opacity:1; }
+  .bar.dry { background:var(--dry); } .bar.light { background:var(--light); } .bar.wet { background:var(--wet); }
+  .axis { display:flex; justify-content:space-between; color:var(--mut); font-size:11px; margin-top:4px; }
+  .tl { display:flex; gap:1px; height:26px; margin-top:6px; }
+  .tl div { flex:1; border-radius:2px; background:#1a2742; }
+  .lbl { display:flex; justify-content:space-between; font-size:13px; margin-top:10px; }
+  .lbl b { font-weight:600; }
+  ul.win { margin:6px 0 0; padding:0; list-style:none; display:flex; flex-direction:column; gap:6px; }
+  ul.win li { display:flex; justify-content:space-between; background:#0f1829; border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
+  .mut { color:var(--mut); } .small { font-size:12px; }
+  .radar { position:absolute; z-index:500; left:12px; bottom:12px; right:12px; display:flex; gap:10px; align-items:center; background:rgba(11,18,32,.88); border:1px solid var(--line); border-radius:12px; padding:8px 12px; max-width:560px; }
+  .radar input[type=range] { flex:1; }
+  .radar button { background:var(--acc); color:#06121f; border:0; border-radius:8px; padding:6px 10px; font-weight:700; cursor:pointer; }
+  .legend { position:absolute; z-index:500; right:12px; top:12px; background:rgba(11,18,32,.88); border:1px solid var(--line); border-radius:10px; padding:6px 10px; font-size:12px; }
+  .mapwrap { position:relative; min-height:300px; }
+  .dark-tiles { filter: invert(1) hue-rotate(180deg) brightness(.85) contrast(.9) saturate(.6); }
+  input.num { width:58px; background:#0f1829; border:1px solid var(--line); border-radius:8px; color:var(--txt); padding:5px 6px; font:inherit; }
+  @media (max-width: 900px) { .app { grid-template-columns:1fr; grid-template-rows:42vh auto; height:auto; } .side { border-left:0; } .mapwrap { height:42vh; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="mapwrap">
+    <div id="map"></div>
+    <div class="legend">Radar: <span id="radarKind">seneste 2 timer</span></div>
+    <div class="radar"><button id="play">Afspil</button><input id="slider" type="range" min="0" max="0" value="0"><span id="radarTime" class="small mut">-</span></div>
+  </div>
+  <div class="side">
+    <div class="top">
+      <h1>Regn-cykel</h1>
+      <div class="seg"><button id="dHome" class="on">Hjem</button><button id="dWork">På arbejde</button></div>
+    </div>
+
+    <div id="hero" class="card hero"><div class="sub">Henter...</div></div>
+
+    <div class="card">
+      <div class="top"><b>Afgangstider (næste 3 timer)</b><span class="small mut" id="selInfo"></span></div>
+      <div class="chart" id="chart"></div>
+      <div class="axis" id="axis"></div>
+      <div class="small mut" style="margin-top:6px">Søjlehøjde = regn på turen (mm). Grøn = tør, gul = let regn, rød = våd.</div>
+    </div>
+
+    <div class="card">
+      <b>Tørre huller</b>
+      <ul class="win" id="windows"></ul>
+    </div>
+
+    <div class="card">
+      <b>Regn de næste 3 timer</b>
+      <div class="lbl"><span id="lblStart"></span><span class="mut small" id="showStart"></span></div>
+      <div class="tl" id="tlStart"></div>
+      <div class="lbl"><span id="lblEnd"></span><span class="mut small" id="showEnd"></span></div>
+      <div class="tl" id="tlEnd"></div>
+    </div>
+
+    <div class="card">
+      <div class="grid">
+        <div class="kv"><div class="k">Temperatur</div><div class="v" id="temp">-</div></div>
+        <div class="kv"><div class="k">Vind</div><div class="v" id="wind">-</div></div>
+        <div class="kv"><div class="k">Vind på turen</div><div class="v" id="head">-</div></div>
+        <div class="kv"><div class="k">Solnedgang</div><div class="v" id="sunset">-</div></div>
+        <div class="kv"><div class="k">Rute</div><div class="v" id="dist">-</div></div>
+        <div class="kv"><div class="k">Din fart (km/t)</div><div class="v"><input class="num" id="speed" type="number" min="8" max="40" step="1"></div></div>
+      </div>
+    </div>
+    <div class="small mut" id="foot"></div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = new Intl.DateTimeFormat('da-DK', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Copenhagen' });
+const hm = (t) => fmt.format(new Date(t * 1000));
+const COMPASS = ['N','NØ','Ø','SØ','S','SV','V','NV'];
+const comp = (d) => COMPASS[Math.round(d / 45) % 8];
+let dir = localStorage.getItem('dir') || 'to-home';
+let speed = Number(localStorage.getItem('speed')) || 0;
+let data = null, selT = null;
+
+// ---------- kort ----------
+const map = L.map('map', { zoomControl: true, minZoom: 7 }).setView([56.478, 10.06], 12);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap', maxZoom: 19, className: 'dark-tiles' }).addTo(map);
+let routeLine = null, markers = [];
+function drawRoute() {
+  if (routeLine) map.removeLayer(routeLine);
+  markers.forEach((m) => map.removeLayer(m)); markers = [];
+  routeLine = L.polyline(data.route.coords, { color: '#4cc9f0', weight: 5, opacity: .95 }).addTo(map);
+  markers.push(L.circleMarker(data.route.coords[0], { radius: 8, color: '#fff', fillColor: '#2ecc71', fillOpacity: 1 }).addTo(map).bindTooltip(data.from.name, { permanent: true, direction: 'top' }));
+  markers.push(L.circleMarker(data.route.coords.at(-1), { radius: 8, color: '#fff', fillColor: '#e74c3c', fillOpacity: 1 }).addTo(map).bindTooltip(data.to.name, { permanent: true, direction: 'top' }));
+  map.setView(routeLine.getBounds().getCenter(), 12);
+}
+
+// radar-frames (RainViewer, seneste ~2 timer)
+let frames = [], layers = [], idx = 0, timer = null, host = '';
+async function loadRadar() {
+  try {
+    const j = await (await fetch('https://api.rainviewer.com/public/weather-maps.json')).json();
+    host = j.host; frames = [...j.radar.past, ...(j.radar.nowcast || [])];
+    layers.forEach((l) => map.removeLayer(l)); layers = [];
+    frames.forEach((f) => {
+      layers.push(L.tileLayer(`${host}${f.path}/512/{z}/{x}/{y}/2/1_1.png`, { tileSize: 512, zoomOffset: -1, maxNativeZoom: 8, maxZoom: 19, opacity: 0, zIndex: 400 }).addTo(map));
+    });
+    $('slider').max = frames.length - 1; idx = frames.length - 1; $('slider').value = idx; showFrame(idx);
+    $('radarKind').textContent = j.radar.nowcast && j.radar.nowcast.length ? 'radar + prognose' : 'seneste 2 timer';
+  } catch (e) { $('radarTime').textContent = 'radar ikke tilgængelig'; }
+}
+function showFrame(i) {
+  idx = i; layers.forEach((l, k) => l.setOpacity(k === i ? 0.6 : 0));
+  $('radarTime').textContent = frames[i] ? hm(frames[i].time) : '-';
+}
+$('slider').oninput = (e) => showFrame(Number(e.target.value));
+$('play').onclick = () => {
+  if (timer) { clearInterval(timer); timer = null; $('play').textContent = 'Afspil'; return; }
+  $('play').textContent = 'Stop'; if (idx >= frames.length - 1) idx = -1;
+  timer = setInterval(() => { idx = (idx + 1) % frames.length; $('slider').value = idx; showFrame(idx); if (idx === frames.length - 1) { clearInterval(timer); timer = null; $('play').textContent = 'Afspil'; } }, 450);
+};
+
+// ---------- dashboard ----------
+const cls = (s) => s;
+function rainColor(r) { return r < 0.3 ? '#1a2742' : r < 1 ? '#3b82f6' : r < 3 ? '#1d4ed8' : '#a21caf'; }
+function describeShowers(segs, where) {
+  const now = data.generatedAt;
+  if (!segs.length) return `Ingen regn ${where}`;
+  const s = segs[0];
+  const min = (t) => Math.max(0, Math.round((t - now) / 60));
+  if (s.from <= now + 300) return `Regner nu ${where}, tørt kl. ${hm(s.to)}`;
+  return `Regn ${where} kl. ${hm(s.from)} til ${hm(s.to)}`;
+}
+function render() {
+  const d = data;
+  const sel = d.departures.find((x) => x.t === selT) || d.best;
+  const now = d.generatedAt;
+  const first = d.departures[0];
+  const heroEl = $('hero');
+  let big, sub, status;
+  if (first.status === 'dry') {
+    const w = d.windows.find((w) => w.from === first.t);
+    big = `Kør nu`; status = 'dry';
+    sub = w.to - w.from < (d.departures.at(-1).t - first.t) ? `Tørt hvis du kører senest kl. ${hm(w.to)}. Turen tager ${Math.round(d.route.rideMin)} min.` : `Tørt i hele de næste 3 timer. Turen tager ${Math.round(d.route.rideMin)} min.`;
+  } else if (d.windows.length) {
+    const w = d.windows[0];
+    big = `Kør kl. ${hm(w.from)}`; status = 'light';
+    sub = `Tørt hul ${hm(w.from)} - ${hm(w.to)}. Hvis du kører nu: ${first.mm.toFixed(1)} mm, ${Math.round(first.wetMin)} min regn.`;
+  } else {
+    big = `Kør kl. ${hm(d.best.t)}`; status = d.best.status;
+    sub = `Intet helt tørt hul de næste 3 timer. Bedste tid: ${d.best.mm.toFixed(1)} mm, ${Math.round(d.best.wetMin)} min regn.`;
+  }
+  heroEl.className = 'card hero ' + status;
+  heroEl.innerHTML = `<div class="small mut">${d.from.name} til ${d.to.name} (${d.route.distanceKm} km)</div><div class="big">${big}</div><div class="sub">${sub}</div>`;
+
+  // søjler
+  const max = Math.max(0.6, ...d.departures.map((x) => x.mm));
+  $('chart').innerHTML = d.departures.map((x) => `<div class="bar ${x.status} ${x.t === sel.t ? 'sel' : ''}" data-t="${x.t}" style="height:${Math.max(4, (x.mm / max) * 100)}%" title="${hm(x.t)}: ${x.mm} mm"></div>`).join('');
+  $('chart').querySelectorAll('.bar').forEach((b) => b.onclick = () => { selT = Number(b.dataset.t); render(); });
+  $('axis').innerHTML = [0, 6, 12, 18, 24, 30, 36].map((i) => `<span>${d.departures[Math.min(i, d.departures.length - 1)] ? hm(d.departures[Math.min(i, d.departures.length - 1)].t) : ''}</span>`).join('');
+  $('selInfo').innerHTML = `Kl. ${hm(sel.t)}: <span class="pill ${sel.status}">${sel.mm.toFixed(1)} mm</span> ${Math.round(sel.wetMin)} min regn`;
+
+  // huller
+  $('windows').innerHTML = d.windows.length ? d.windows.map((w) => `<li><span>${hm(w.from)} - ${hm(w.to)}</span><span class="mut">${Math.round((w.to - w.from) / 60) + 5} min vindue</span></li>`).join('') : '<li class="mut">Ingen tørre huller de næste 3 timer</li>';
+
+  // regnstrimler (3 timer)
+  const strip = (arr) => arr.slice(0, 37).map((p) => `<div title="${hm(p.t)}: ${p.rate} mm/t" style="background:${rainColor(p.rate)}"></div>`).join('');
+  $('lblStart').innerHTML = `<b>${d.from.name}</b>`; $('lblEnd').innerHTML = `<b>${d.to.name}</b>`;
+  $('tlStart').innerHTML = strip(d.timelines.start); $('tlEnd').innerHTML = strip(d.timelines.end);
+  $('showStart').textContent = describeShowers(d.showers.start, 'her'); $('showEnd').textContent = describeShowers(d.showers.end, 'der');
+
+  // nøgletal
+  $('temp').textContent = `${Math.round(d.now.temp)}° (føles ${Math.round(d.now.feels)}°)`;
+  $('wind').textContent = `${d.now.wind.toFixed(0)} m/s ${comp(d.now.windDir)}, stød ${d.now.gust.toFixed(0)}`;
+  const h = sel.headwind; $('head').textContent = Math.abs(h) < 0.7 ? 'Næsten vindstille' : (h > 0 ? `${h.toFixed(1)} m/s modvind` : `${(-h).toFixed(1)} m/s medvind`);
+  const dark = d.sunset - (sel.t + d.route.rideMin * 60);
+  $('sunset').textContent = hm(d.sunset) + (dark < 0 ? ' (mørkt)' : dark < 3600 ? ' (snart)' : '');
+  $('dist').textContent = `${d.route.distanceKm} km / ${Math.round(d.route.rideMin)} min`;
+  $('foot').textContent = `Opdateret ${hm(d.generatedAt)}. Kilde: ${d.source}`;
+}
+async function load() {
+  const q = new URLSearchParams({ dir }); if (speed) q.set('speed', speed);
+  try {
+    const r = await fetch('/api/plan?' + q); data = await r.json();
+    if (data.error) throw new Error(data.error);
+    if (!speed) { speed = data.speedKmh; $('speed').value = speed; }
+    selT = null; if (!routeLine || routeLine._dir !== dir) { drawRoute(); routeLine._dir = dir; }
+    render();
+  } catch (e) { $('hero').innerHTML = `<div class="sub">Kunne ikke hente data: ${e.message}</div>`; }
+}
+function setDir(d) { dir = d; localStorage.setItem('dir', d); $('dHome').classList.toggle('on', d === 'to-home'); $('dWork').classList.toggle('on', d === 'to-work'); load(); }
+$('dHome').onclick = () => setDir('to-home'); $('dWork').onclick = () => setDir('to-work');
+$('speed').onchange = (e) => { speed = Number(e.target.value); localStorage.setItem('speed', speed); load(); };
+if (speed) $('speed').value = speed;
+$('dHome').classList.toggle('on', dir === 'to-home'); $('dWork').classList.toggle('on', dir === 'to-work');
+load(); loadRadar();
+setInterval(load, 5 * 60e3); setInterval(loadRadar, 10 * 60e3);
+</script>
+</body>
+</html>
+

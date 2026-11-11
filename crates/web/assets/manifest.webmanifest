@@ -3,13 +3,22 @@
   "short_name": "Regn·cykel",
   "description": "Hvornår skal jeg cykle for at undgå regn?",
   "lang": "da",
+  "id": "/",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#0b1220",
-  "theme_color": "#0b1220",
+  "orientation": "any",
+  "background_color": "#060a13",
+  "theme_color": "#060a13",
+  "categories": ["weather", "navigation"],
   "icons": [
     { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
     { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
     { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "shortcuts": [
+    { "name": "Til arbejde", "url": "/?m=arbejde", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Til hjem", "url": "/?m=hjem", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Regn over mig", "url": "/?m=her", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
   ]
 }

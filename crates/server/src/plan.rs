@@ -1,59 +1,135 @@
-//! Bedste afgangstid: radar-nowcast (0-2 t) blandet med DMI HARMONIE.
+//! Turplanen: regn på cykelturen for hver afgangstid de næste 3 timer.
+//! Radar-nowcast (0-2 t) blandet med DMI HARMONIE.
 use crate::AppState;
-use crate::model::{H, Loc};
-use crate::radar::{Radar, Snapshot};
+use crate::error::{Error, Result};
+use crate::model::{self, H, Loc};
 use regn_core::api::*;
-use regn_core::geo::Path;
-use regn_core::radar::RAIN_WET;
+use regn_core::geo::{Path, PathPoint};
+use regn_core::nowcast::{Rain, blend};
+use regn_core::radar::{Nowcaster, RAIN_WET};
+use std::time::Duration;
 
 const HORIZON_MIN: i64 = 180;
-const STEP_MIN: i64 = 5;
+const STEP: i64 = 5 * 60;
 
-/// Vægt på radar vs. model som funktion af minutter efter seneste radarbillede.
-fn radar_weight(lead: f32) -> f32 {
-    if lead <= 40.0 {
-        1.0
-    } else if lead >= 120.0 {
-        0.0
-    } else {
-        1.0 - (lead - 40.0) / 80.0
-    }
-}
-
-struct Ctx<'a> {
-    locs: &'a [Loc],
-    snap: &'a Snapshot,
-    c0: i32,
-    r0: i32,
-}
-
-impl Ctx<'_> {
-    /// (mm/t, sandsynlighed 0..1, radarandel 0..1)
-    fn rain_at(&self, frac: f64, lat: f64, lon: f64, t: i64) -> (f32, f32, f32) {
-        let x = frac.clamp(0.0, 1.0) * 2.0;
-        let i = (x.floor() as usize).min(1);
-        let k = (x - i as f64) as f32;
-        let (a, b) = (&self.locs[i], &self.locs[i + 1]);
-        let m_rate = a.rate(t) * (1.0 - k) + b.rate(t) * k;
-        let m_prob = (a.hourly(H::Prob, t) * (1.0 - k) + b.hourly(H::Prob, t) * k) / 100.0;
-        match Radar::sample(self.snap, self.c0, self.r0, lat, lon, t) {
-            Some((rate, prob, lead)) => {
-                let w = radar_weight(lead);
-                (w * rate + (1.0 - w) * m_rate, w * prob + (1.0 - w) * m_prob, w)
-            }
-            None => (m_rate, m_prob, 0.0),
-        }
-    }
-}
-
-fn r2(v: f32) -> f32 {
+pub(crate) fn r2(v: f32) -> f32 {
     (v * 100.0).round() / 100.0
 }
 fn r1(v: f32) -> f32 {
     (v * 10.0).round() / 10.0
 }
 
-pub async fn plan(st: &AppState, to_work: bool, speed: u8) -> Result<Plan, String> {
+/// Afgangstider: "nu" (helt minut) og derefter hvert 5. minut på klokkeslættet.
+pub(crate) fn slots(now: i64) -> Vec<i64> {
+    let now_min = now / 60 * 60;
+    // første klokkeslæt mindst 2 minutter efter "nu", så de to første afgange ikke er næsten ens
+    let first = (now_min + 120 + STEP - 1) / STEP * STEP;
+    std::iter::once(now_min).chain((0..=HORIZON_MIN * 60 / STEP).map(|m| first + m * STEP)).collect()
+}
+
+/// Regnen langs ruten for én afgang.
+struct Ride {
+    mm: f32,
+    wet_sec: f32,
+    /// højeste sandsynlighed undervejs, 0..1
+    risk: f32,
+    /// radarens gennemsnitlige andel, 0..1
+    radar: f32,
+    profile: Vec<f32>,
+}
+
+impl Ride {
+    fn status(&self) -> Status {
+        Status::of(self.mm, self.risk)
+    }
+}
+
+/// Alt der skal til for at slå regn op langs ruten.
+struct Ctx<'a> {
+    /// modeldata ved rutens start, midte og slutning
+    locs: &'a [Loc],
+    radar: Option<Nowcaster<'a>>,
+    /// prøvepunkter langs ruten: (andel af turen, position)
+    pts: Vec<(f64, PathPoint)>,
+    ride_sec: f64,
+}
+
+impl Ctx<'_> {
+    /// Regn et sted på ruten (`frac` = andel af turen) på tidspunkt t.
+    fn rain_at(&self, frac: f64, p: &PathPoint, t: i64) -> Rain {
+        // modellen interpoleres mellem start, midte og slutning
+        let x = frac.clamp(0.0, 1.0) * 2.0;
+        let i = (x as usize).min(1);
+        let k = (x - i as f64) as f32;
+        let (a, b) = (self.locs[i].rain(t), self.locs[i + 1].rain(t));
+        let model = (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
+        blend(self.radar.and_then(|n| n.sample(p.lat, p.lon, t)), Some(model)).unwrap_or(Rain { rate: model.0, prob: model.1, radar: 0.0 })
+    }
+
+    fn ride(&self, depart: i64) -> Ride {
+        let n = self.pts.len() as f32;
+        let dt = self.ride_sec as f32 / n;
+        let mut r = Ride { mm: 0.0, wet_sec: 0.0, risk: 0.0, radar: 0.0, profile: Vec::with_capacity(self.pts.len()) };
+        for (f, p) in &self.pts {
+            let rain = self.rain_at(*f, p, depart + (f * self.ride_sec) as i64);
+            r.mm += rain.rate * dt / 3600.0;
+            if rain.rate >= RAIN_WET {
+                r.wet_sec += dt;
+            }
+            r.risk = r.risk.max(rain.prob);
+            r.radar += rain.radar / n;
+            r.profile.push(r2(rain.rate));
+        }
+        r
+    }
+
+    fn is_dry(&self, depart: i64) -> bool {
+        self.ride(depart).status() == Status::Dry
+    }
+
+    fn timeline(&self, frac: f64, p: &PathPoint, times: &[i64]) -> Vec<TimePoint> {
+        times
+            .iter()
+            .map(|&t| {
+                let rain = self.rain_at(frac, p, t);
+                TimePoint { t, rate: r2(rain.rate), prob: (rain.prob * 100.0).round() as u8 }
+            })
+            .collect()
+    }
+}
+
+/// Tørre afgangsvinduer. Kanterne findes med minutpræcision mellem to 5-minutters afgange.
+fn dry_windows(deps: &[Departure], is_dry: impl Fn(i64) -> bool) -> Vec<Window> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < deps.len() {
+        if deps[i].status != Status::Dry {
+            i += 1;
+            continue;
+        }
+        let mut from = deps[i].t;
+        if i > 0 {
+            while from - 60 > deps[i - 1].t && is_dry(from - 60) {
+                from -= 60;
+            }
+        }
+        let mut j = i;
+        while j + 1 < deps.len() && deps[j + 1].status == Status::Dry {
+            j += 1;
+        }
+        let mut to = deps[j].t;
+        if let Some(next) = deps.get(j + 1) {
+            while to + 60 < next.t && is_dry(to + 60) {
+                to += 60;
+            }
+        }
+        out.push(Window { from, to });
+        i = j + 1;
+    }
+    out
+}
+
+pub async fn plan(st: &AppState, to_work: bool, speed: u8, fresh: bool) -> Result<Plan> {
     let cfg = &st.cfg;
     let route = st.router.get(&st.http, &cfg.work, &cfg.home).await;
     let mut coords = route.coords.clone();
@@ -62,95 +138,50 @@ pub async fn plan(st: &AppState, to_work: bool, speed: u8) -> Result<Plan, Strin
     }
     let (from, to) = if to_work { (cfg.home.clone(), cfg.work.clone()) } else { (cfg.work.clone(), cfg.home.clone()) };
     let path = Path::new(coords);
-    let ride_sec = path.total / 1000.0 / speed as f64 * 3600.0;
-    let ends = [path.at(0.0), path.at(0.5), path.at(1.0)];
-    let locs = st.model.get(&st.http, &ends.map(|p| (p.lat, p.lon))).await?;
-    if locs.len() < 3 {
-        return Err("open-meteo: for få lokationer".into());
-    }
-    let snap = st.radar.snap.load_full();
-    let ctx = Ctx { locs: &locs, snap: &snap, c0: st.radar.c0, r0: st.radar.r0 };
+    let ride_sec = path.total / 1000.0 / speed.max(1) as f64 * 3600.0;
+    let (start, mid, end) = (path.at(0.0), path.at(0.5), path.at(1.0));
+    let max_age = if fresh { model::TTL_FRESH } else { model::TTL };
+    let forecast = st.model.get(&st.http, &[start, mid, end].map(|p| (p.lat, p.lon)), max_age).await?;
+    let [_, mid_loc, _] = &forecast.locs[..] else { return Err(Error::Upstream("open-meteo: forkert antal punkter".into())) };
+    let snap = st.radar.snapshot();
 
-    // Prøvepunkter ca. hvert 30. sekund langs ruten + gennemsnitlig kurs (til mod-/medvind)
-    let k = ((ride_sec / 30.0).ceil() as usize).max(8);
-    let pts: Vec<_> = (0..k).map(|j| (j as f64 + 0.5) / k as f64).map(|f| (f, path.at(f))).collect();
-    let (cb, sb) = pts.iter().fold((0.0, 0.0), |(c, s), (_, p)| (c + p.bearing.to_radians().cos(), s + p.bearing.to_radians().sin()));
-    let (cb, sb) = ((cb / k as f64) as f32, (sb / k as f64) as f32);
+    // Prøvepunkter ca. hvert 30. sekund langs ruten (højst 240) + gennemsnitlig kurs (til mod-/medvind)
+    let k = ((ride_sec / 30.0).ceil() as usize).clamp(8, 240);
+    let pts: Vec<(f64, PathPoint)> = (0..k).map(|j| (j as f64 + 0.5) / k as f64).map(|f| (f, path.at(f))).collect();
+    let (cb, sb) = pts.iter().map(|(_, p)| p.bearing.to_radians().sin_cos()).fold((0.0, 0.0), |(c, s), (sin, cos)| (c + cos / k as f64, s + sin / k as f64));
+    let ctx = Ctx { locs: &forecast.locs, radar: snap.home.as_deref().map(|r| r.nowcaster()), pts, ride_sec };
 
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
-    let step = STEP_MIN * 60;
-    let t0 = (now + step - 1) / step * step;
-    let dt = ride_sec / k as f64;
-
-    let mid = &locs[1];
-    let departures: Vec<Departure> = (0..=HORIZON_MIN / STEP_MIN)
-        .map(|m| {
-            let dep = t0 + m * step;
-            let (mut mm, mut wet_sec, mut risk, mut w_sum) = (0f64, 0f64, 0f32, 0f32);
-            let mut profile = Vec::with_capacity(k);
-            for (f, p) in &pts {
-                let (rate, prob, w) = ctx.rain_at(*f, p.lat, p.lon, dep + (f * ride_sec) as i64);
-                mm += rate as f64 * dt / 3600.0;
-                if rate >= RAIN_WET {
-                    wet_sec += dt;
-                }
-                risk = risk.max(prob);
-                w_sum += w;
-                profile.push(r2(rate));
-            }
-            let ws = mid.hourly(H::Wind, dep);
-            let wd = mid.hourly(H::WindDir, dep).to_radians();
-            let headwind = ws * (wd.cos() * cb + wd.sin() * sb);
-            let mm = mm as f32;
-            let status = if mm < 0.1 && risk < 0.3 {
-                Status::Dry
-            } else if mm >= 0.5 {
-                Status::Wet
-            } else {
-                Status::Light
-            };
+    let now = crate::now();
+    let times = slots(now);
+    let departures: Vec<Departure> = times
+        .iter()
+        .map(|&t| {
+            let ride = ctx.ride(t);
+            let wind = mid_loc.hourly(H::Wind, t);
+            let from_dir = mid_loc.hourly(H::WindDir, t).to_radians();
             Departure {
-                t: dep,
-                mm: r2(mm),
-                wet_min: r1(wet_sec as f32 / 60.0),
-                risk: (risk * 100.0).round() as u8,
-                status,
-                radar_share: (w_sum / k as f32 * 100.0).round() as u8,
-                headwind: r1(headwind),
-                wind: r1(ws),
-                gust: r1(mid.hourly(H::Gust, dep)),
-                temp: r1(mid.hourly(H::Temp, dep)),
-                feels: r1(mid.hourly(H::Feels, dep)),
-                profile,
+                t,
+                mm: r2(ride.mm),
+                wet_min: r1(ride.wet_sec / 60.0),
+                risk: (ride.risk * 100.0).round() as u8,
+                status: ride.status(),
+                radar_share: (ride.radar * 100.0).round() as u8,
+                // vindens komposant imod kørselsretningen
+                headwind: r1(wind * (from_dir.cos() * cb as f32 + from_dir.sin() * sb as f32)),
+                wind: r1(wind),
+                gust: r1(mid_loc.hourly(H::Gust, t)),
+                temp: r1(mid_loc.hourly(H::Temp, t)),
+                feels: r1(mid_loc.hourly(H::Feels, t)),
+                profile: ride.profile,
             }
         })
         .collect();
 
-    // Tørre huller = sammenhængende tørre afgange
-    let mut windows: Vec<Window> = Vec::new();
-    for d in departures.iter().filter(|d| d.status == Status::Dry) {
-        match windows.last_mut() {
-            Some(w) if w.to == d.t - step => w.to = d.t,
-            _ => windows.push(Window { from: d.t, to: d.t }),
-        }
-    }
+    let windows = dry_windows(&departures, |t| ctx.is_dry(t));
+    // Mindst regn vinder; ved næsten lige meget regn vinder den tidligste afgang.
     let score = |d: &Departure| d.mm + d.risk as f32 / 400.0;
     let best = departures.iter().fold(&departures[0], |a, b| if score(b) < score(a) - 0.005 { b } else { a }).t;
-
-    let timeline = |frac: f64| -> Vec<TimePoint> {
-        let p = path.at(frac);
-        (0..=HORIZON_MIN / STEP_MIN)
-            .map(|m| {
-                let t = t0 + m * step;
-                let (rate, prob, _) = ctx.rain_at(frac, p.lat, p.lon, t);
-                TimePoint { t, rate: r2(rate), prob: (prob * 100.0).round() as u8 }
-            })
-            .collect()
-    };
-    let start = path.at(0.0);
-    let now_rain = ctx.rain_at(0.0, start.lat, start.lon, now).0;
-    let c = &mid.current;
-    let after = |v: &[i64]| v.iter().copied().find(|&s| s > now - 3 * 3600).or(v.first().copied()).unwrap_or(0);
+    let (sunrise, sunset) = mid_loc.daylight(now);
 
     Ok(Plan {
         generated_at: now,
@@ -159,20 +190,55 @@ pub async fn plan(st: &AppState, to_work: bool, speed: u8) -> Result<Plan, Strin
         from,
         to,
         route: RouteInfo {
-            coords: path.coords.iter().map(|c| [(c[0] * 1e5).round() / 1e5, (c[1] * 1e5).round() / 1e5]).collect(),
+            coords: path.coords.iter().map(|c| c.map(|v| (v * 1e5).round() / 1e5)).collect(),
             distance_km: r2((path.total / 1000.0) as f32),
             ride_min: r1((ride_sec / 60.0) as f32),
             osm: route.osm,
         },
-        now: NowInfo { rain_rate: r2(now_rain), temp: c.temperature_2m, feels: c.apparent_temperature, wind: c.wind_speed_10m, gust: c.wind_gusts_10m, wind_dir: c.wind_direction_10m },
-        sunrise: after(&mid.daily.sunrise),
-        sunset: after(&mid.daily.sunset),
-        start_tl: timeline(0.0),
-        end_tl: timeline(1.0),
+        now: mid_loc.now_info(r2(ctx.rain_at(0.0, &start, now).rate)),
+        sunrise,
+        sunset,
+        start_tl: ctx.timeline(0.0, &start, &times),
+        end_tl: ctx.timeline(1.0, &end, &times),
         departures,
         windows,
         best,
-        radar_latest: snap.latest,
-        motion: snap.motion,
+        radar_latest: snap.latest(),
+        model_at: forecast.fetched,
+        motion: snap.home.as_ref().map(|r| r.motion).unwrap_or_default(),
     })
+}
+
+/// Hvor længe en beregnet plan genbruges.
+pub const CACHE_TTL: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slots_start_now_then_follow_the_clock() {
+        // 12:03:20 -> "nu" 12:03, derefter 12:05, 12:10, …
+        let s = slots(12 * 3600 + 3 * 60 + 20);
+        assert_eq!(&s[..3], &[12 * 3600 + 180, 12 * 3600 + 300, 12 * 3600 + 600]);
+        assert_eq!(s.len(), 38);
+        assert_eq!(s[37] - s[1], HORIZON_MIN * 60);
+        // 12:04 -> næste klokkeslæt (12:05) er under 2 min væk og springes over
+        assert_eq!(slots(12 * 3600 + 240)[1], 12 * 3600 + 600);
+        // præcis på klokkeslættet
+        assert_eq!(&slots(12 * 3600)[..2], &[12 * 3600, 12 * 3600 + 300]);
+    }
+
+    fn dep(t: i64, dry: bool) -> Departure {
+        Departure { t, mm: 0.0, wet_min: 0.0, risk: 0, status: if dry { Status::Dry } else { Status::Wet }, radar_share: 0, headwind: 0.0, wind: 0.0, gust: 0.0, temp: 0.0, feels: 0.0, profile: vec![] }
+    }
+
+    #[test]
+    fn windows_are_minute_precise() {
+        // afgange hvert 5. min: tørt 0-5 min, vådt 10-15, tørt 20-25. Reelt tørt til og med minut 7 og igen fra minut 18.
+        let deps: Vec<Departure> = [true, true, false, false, true, true].iter().enumerate().map(|(i, &d)| dep(i as i64 * 300, d)).collect();
+        let w = dry_windows(&deps, |t| t <= 7 * 60 || t >= 18 * 60);
+        assert_eq!(w, vec![Window { from: 0, to: 7 * 60 }, Window { from: 18 * 60, to: 25 * 60 }]);
+        assert!(dry_windows(&deps[2..4], |_| true).is_empty());
+    }
 }

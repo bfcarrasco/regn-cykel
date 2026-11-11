@@ -1,9 +1,10 @@
 //! Radar-matematik delt mellem server og browser:
-//! reflektivitet -> regn, summerede tabeller (SAT), bevægelsesestimat (blok-matching),
-//! nowcast-opslag og rendering af kortlag til RGBA.
+//! reflektivitet -> regn, summerede tabeller (SAT), bevægelsesestimat (blok-matching)
+//! og nowcast-opslag. Tegning af kortlaget ligger i `render`.
 
 use crate::api::Motion;
-use crate::geo::{inv_merc_y, merc_y, to_grid};
+use crate::geo::to_grid;
+use std::ops::{Add, Sub};
 use std::sync::LazyLock;
 
 /// Crop-størrelse i pixels (500 m pr. pixel => 240 x 240 km).
@@ -57,8 +58,19 @@ pub struct Summed {
     valid: Vec<u32>,
 }
 
+type Rect = (usize, usize, usize, usize);
+
+/// Sum over rektanglet [x0, x1) x [y0, y1) i en summeret tabel med bredde N + 1.
+#[inline(always)]
+fn rect<T: Copy + Add<Output = T> + Sub<Output = T>>(t: &[T], (x0, y0, x1, y1): Rect) -> T {
+    let w = N + 1;
+    let (a, b) = (y1 * w, y0 * w);
+    t[a + x1] + t[b + x0] - t[b + x1] - t[a + x0]
+}
+
 impl Summed {
     pub fn new(raw: &[u8]) -> Self {
+        assert_eq!(raw.len(), N * N, "radar-crop skal være N x N");
         let w = N + 1;
         let rate_lut = &*RATE;
         let mut rate = vec![0f32; w * w];
@@ -83,44 +95,84 @@ impl Summed {
         Self { rate, wet, valid }
     }
 
+    /// Boks omkring (cx, cy) med radius `rad`, klippet til croppet. None hvis helt udenfor (eller NaN).
     #[inline(always)]
-    fn bounds(cx: f32, cy: f32, rad: f32) -> Option<(usize, usize, usize, usize)> {
-        let x0 = (cx - rad).floor().max(0.0) as usize;
-        let y0 = (cy - rad).floor().max(0.0) as usize;
-        let x1 = ((cx + rad + 1.0).ceil()).min(N as f32);
-        let y1 = ((cy + rad + 1.0).ceil()).min(N as f32);
-        if x1 <= x0 as f32 || y1 <= y0 as f32 {
+    fn bounds(cx: f32, cy: f32, rad: f32) -> Option<Rect> {
+        // NaN/uendelig ville ellers blive klippet til hele croppet af max/min nedenfor.
+        if !(cx + cy + rad).is_finite() {
             return None;
         }
-        Some((x0, y0, x1 as usize, y1 as usize))
+        let x0 = (cx - rad).floor().max(0.0);
+        let y0 = (cy - rad).floor().max(0.0);
+        let x1 = (cx + rad + 1.0).ceil().min(N as f32);
+        let y1 = (cy + rad + 1.0).ceil().min(N as f32);
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        Some((x0 as usize, y0 as usize, x1 as usize, y1 as usize))
+    }
+
+    /// Antal gyldige pixels i boksen; None hvis under halvdelen har radardækning.
+    #[inline(always)]
+    fn covered(&self, b: Rect) -> Option<f32> {
+        let n = rect(&self.valid, b);
+        (n > 0 && (n as usize) * 2 >= (b.2 - b.0) * (b.3 - b.1)).then_some(n as f32)
     }
 
     /// (gennemsnitlig regn mm/t, andel >= RAIN_WET). None hvis for lidt radardækning.
     #[inline]
     pub fn stats(&self, cx: f32, cy: f32, rad: f32) -> Option<(f32, f32)> {
-        let (x0, y0, x1, y1) = Self::bounds(cx, cy, rad)?;
-        let w = N + 1;
-        let (a, b) = (y1 * w, y0 * w);
-        let n = self.valid[a + x1] + self.valid[b + x0] - self.valid[b + x1] - self.valid[a + x0];
-        if (n as usize) * 2 < (x1 - x0) * (y1 - y0) {
-            return None;
-        }
-        let r = self.rate[a + x1] - self.rate[b + x1] - self.rate[a + x0] + self.rate[b + x0];
-        let wt = self.wet[a + x1] + self.wet[b + x0] - self.wet[b + x1] - self.wet[a + x0];
-        Some((r.max(0.0) / n as f32, wt as f32 / n as f32))
+        let b = Self::bounds(cx, cy, rad)?;
+        let n = self.covered(b)?;
+        Some((rect(&self.rate, b).max(0.0) / n, rect(&self.wet, b) as f32 / n))
     }
 
-    /// Kun gennemsnit (hurtig vej til rendering). NaN = ingen data.
+    /// Gennemsnit i boksen x ± half, y ± half (heltal; hurtig vej til rendering). None = ingen data.
     #[inline(always)]
-    pub fn mean(&self, cx: f32, cy: f32, rad: f32) -> f32 {
-        let Some((x0, y0, x1, y1)) = Self::bounds(cx, cy, rad) else { return f32::NAN };
-        let w = N + 1;
-        let (a, b) = (y1 * w, y0 * w);
-        let n = self.valid[a + x1] + self.valid[b + x0] - self.valid[b + x1] - self.valid[a + x0];
-        if (n as usize) * 2 < (x1 - x0) * (y1 - y0) {
-            return f32::NAN;
+    pub fn mean_int(&self, x: usize, y: usize, half: usize) -> Option<f32> {
+        let b = (x.saturating_sub(half), y.saturating_sub(half), (x + half + 1).min(N), (y + half + 1).min(N));
+        let n = self.covered(b)?;
+        Some(rect(&self.rate, b).max(0.0) / n)
+    }
+}
+
+// ---------- nowcast ----------
+
+/// Ét nowcast-opslag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sample {
+    /// mm/t
+    pub rate: f32,
+    /// 0..1: andel af usikkerhedsområdet der er vådt
+    pub prob: f32,
+    /// minutter efter seneste radarbillede
+    pub lead: f32,
+}
+
+/// Nowcast-kilde: seneste radarbillede (summeret) flyttet langs den målte bevægelse.
+/// Bruges både af serveren (turplan) og browseren (regn over ét punkt).
+#[derive(Clone, Copy)]
+pub struct Nowcaster<'a> {
+    pub summed: &'a Summed,
+    pub motion: Motion,
+    /// tidspunkt for seneste radarbillede (unix-sek)
+    pub latest: i64,
+    pub c0: i32,
+    pub r0: i32,
+}
+
+impl Nowcaster<'_> {
+    /// Regn over (lat, lon) på tidspunkt t. None uden for dækning eller horisont.
+    pub fn sample(&self, lat: f64, lon: f64, t: i64) -> Option<Sample> {
+        let lead = (t - self.latest) as f32 / 60.0;
+        if lead > MAX_LEAD_MIN {
+            return None;
         }
-        (self.rate[a + x1] - self.rate[b + x1] - self.rate[a + x0] + self.rate[b + x0]).max(0.0) / n as f32
+        let (gc, gr) = to_grid(lat, lon);
+        let l = lead.max(0.0);
+        let (x, y) = ((gc - self.c0 as f64) as f32, (gr - self.r0 as f64) as f32);
+        let (rate, prob) = self.summed.stats(x - self.motion.vx * l, y - self.motion.vy * l, spread(l))?;
+        Some(Sample { rate, prob, lead })
     }
 }
 
@@ -151,6 +203,7 @@ pub fn downsample(raw: &[u8]) -> Vec<f32> {
     out
 }
 
+/// Bedste forskydning (i nedsamplede px) fra billede a til b, med sub-pixel-forfining.
 fn match_pair(a: &[f32], b: &[f32], dt_min: f32) -> Option<(f32, f32)> {
     let s = ((2.2 * dt_min / 2.0).ceil() as i32 + 2).min(14);
     if b.iter().filter(|&&v| v > 0.0).count() < 40 {
@@ -237,82 +290,63 @@ pub fn estimate_motion(frames: &[FrameRef]) -> Motion {
     Motion { vx: mx, vy: my, kmh, from_deg: (to_deg + 540.0) % 360.0, ok: true, pairs }
 }
 
-// ---------- farver ----------
+// ---------- farvetrin (bruges til at afrunde radardata til browseren) ----------
 pub const BINS: [f32; 8] = [RAIN_SHOW, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
-pub const PALETTE: [[u8; 4]; 10] = [
-    [0, 0, 0, 0],
-    [165, 216, 255, 110],
-    [116, 192, 252, 160],
-    [56, 152, 236, 185],
-    [30, 100, 220, 205],
-    [250, 204, 21, 215],
-    [249, 115, 22, 225],
-    [220, 38, 38, 235],
-    [192, 38, 211, 245],
-    [120, 130, 150, 45], // ingen radardækning
-];
 
+/// Farvetrin 0..=8 for en regnintensitet.
 #[inline(always)]
 pub fn bin_of(r: f32) -> usize {
-    if r.is_nan() {
-        return 9;
-    }
     BINS.iter().take_while(|&&b| r >= b).count()
 }
 
-// ---------- kortlag ----------
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Web Mercator-gitter over et område på center +/- 105 km, med opslag ind i radar-croppet.
-pub struct Overlay {
-    /// [[syd, vest], [nord, øst]]
-    pub bounds: [[f64; 2]; 2],
-    pub size: usize,
-    map_c: Vec<f32>,
-    map_r: Vec<f32>,
-}
-
-impl Overlay {
-    pub fn new(center_lat: f64, center_lon: f64, c0: i32, r0: i32, size: usize) -> Self {
-        let d_lat = 105.0 / 111.2;
-        let d_lon = 105.0 / (111.32 * center_lat.to_radians().cos());
-        let (s, n, w, e) = (center_lat - d_lat, center_lat + d_lat, center_lon - d_lon, center_lon + d_lon);
-        let (yn, ys) = (merc_y(n), merc_y(s));
-        let mut map_c = vec![0f32; size * size];
-        let mut map_r = vec![0f32; size * size];
-        for j in 0..size {
-            let lat = inv_merc_y(yn - (j as f64 + 0.5) / size as f64 * (yn - ys));
-            for i in 0..size {
-                let lon = w + (i as f64 + 0.5) / size as f64 * (e - w);
-                let (gc, gr) = to_grid(lat, lon);
-                map_c[j * size + i] = (gc - c0 as f64) as f32;
-                map_r[j * size + i] = (gr - r0 as f64) as f32;
-            }
-        }
-        Self { bounds: [[s, w], [n, e]], size, map_c, map_r }
+    fn frame(f: impl Fn(usize, usize) -> u8) -> Vec<u8> {
+        (0..N * N).map(|i| f(i % N, i / N)).collect()
     }
 
-    /// Tegn et observeret billede, evt. flyttet (dx, dy) crop-px langs bevægelsen. RGBA ud.
-    pub fn render_observed(&self, raw: &[u8], dx: f32, dy: f32, out: &mut [u8]) {
-        let rate = &*RATE;
-        for (k, px) in out.chunks_exact_mut(4).enumerate() {
-            let c = (self.map_c[k] - dx).round() as i32;
-            let r = (self.map_r[k] - dy).round() as i32;
-            let col = if c >= 0 && r >= 0 && (c as usize) < N && (r as usize) < N {
-                let v = raw[r as usize * N + c as usize];
-                if v == NODATA { 9 } else { bin_of(rate[v as usize]) }
-            } else {
-                9
-            };
-            px.copy_from_slice(&PALETTE[col]);
-        }
+    #[test]
+    fn stats_and_coverage() {
+        // venstre halvdel regn (raw 104 = 20 dBZ), højre halvdel uden data
+        let raw = frame(|x, _| if x < N / 2 { 104 } else { NODATA });
+        let s = Summed::new(&raw);
+        let (rate, prob) = s.stats(100.0, 100.0, 3.0).unwrap();
+        assert!((rate - RATE[104]).abs() < 1e-3 && (prob - 1.0).abs() < 1e-6);
+        assert!(s.stats(400.0, 100.0, 3.0).is_none(), "ingen dækning");
+        assert!(s.stats(f32::NAN, 100.0, 3.0).is_none(), "NaN afvises");
+        assert!(s.stats(-50.0, 100.0, 3.0).is_none(), "uden for croppet");
+        assert!((s.mean_int(100, 100, 2).unwrap() - rate).abs() < 1e-3);
+        assert_eq!(s.mean_int(400, 100, 2), None);
     }
 
-    /// Tegn prognose: seneste billede flyttet langs bevægelsen og udglattet med voksende usikkerhed.
-    pub fn render_forecast(&self, s: &Summed, motion: &Motion, lead_min: f32, out: &mut [u8]) {
-        let (dx, dy, rad) = (motion.vx * lead_min, motion.vy * lead_min, spread(lead_min));
-        for (k, px) in out.chunks_exact_mut(4).enumerate() {
-            let m = s.mean(self.map_c[k] - dx, self.map_r[k] - dy, rad);
-            px.copy_from_slice(&PALETTE[bin_of(m)]);
-        }
+    #[test]
+    fn motion_is_recovered() {
+        // En byge der flytter sig 8 px mod øst og 4 px mod syd pr. 10 minutter.
+        let blob = |cx: f32, cy: f32| {
+            frame(move |x, y| {
+                let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+                if d < 40.0 { (140.0 - d) as u8 } else { 0 }
+            })
+        };
+        let frames: Vec<(i64, Vec<f32>)> = (0..3).map(|i| (i * 600, downsample(&blob(200.0 + 8.0 * i as f32, 220.0 + 4.0 * i as f32)))).collect();
+        let refs: Vec<FrameRef> = frames.iter().map(|(t, d)| FrameRef { t: *t, scan: 0, down: d }).collect();
+        let m = estimate_motion(&refs);
+        assert!(m.ok && (m.vx - 0.8).abs() < 0.1 && (m.vy - 0.4).abs() < 0.1, "{m:?}");
+        assert!((m.from_deg - 296.6).abs() < 6.0, "kommer fra VNV: {}", m.from_deg);
+    }
+
+    #[test]
+    fn nowcast_follows_motion() {
+        let raw = frame(|x, _| if (100..140).contains(&x) { 104 } else { 0 });
+        let summed = Summed::new(&raw);
+        let (c0, r0) = crop_origin(56.46, 10.04);
+        let nc = Nowcaster { summed: &summed, motion: Motion { vx: 2.0, vy: 0.0, ok: true, ..Motion::default() }, latest: 0, c0, r0 };
+        // midten af croppet ligger ved x = 240: regnbåndet (x 100-140) når frem efter 50-70 min
+        assert!(nc.sample(56.46, 10.04, 10 * 60).unwrap().rate < 0.01);
+        assert!(nc.sample(56.46, 10.04, 60 * 60).unwrap().rate > 0.5);
+        assert!(nc.sample(56.46, 10.04, 100 * 60).unwrap().rate < 0.3);
+        assert!(nc.sample(56.46, 10.04, 121 * 60).is_none(), "uden for horisonten");
     }
 }

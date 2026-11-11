@@ -1,13 +1,15 @@
 //! Afstande, ruter og DMI's stereografiske radarprojektion.
 
 const D2R: f64 = std::f64::consts::PI / 180.0;
+const EARTH_R: f64 = 6_371_000.0;
 pub type LatLon = [f64; 2];
 
+/// Afstand i meter.
 pub fn haversine(a: LatLon, b: LatLon) -> f64 {
     let d_lat = (b[0] - a[0]) * D2R;
     let d_lon = (b[1] - a[1]) * D2R;
     let s = (d_lat / 2.0).sin().powi(2) + (a[0] * D2R).cos() * (b[0] * D2R).cos() * (d_lon / 2.0).sin().powi(2);
-    2.0 * 6_371_000.0 * s.sqrt().asin()
+    2.0 * EARTH_R * s.sqrt().asin()
 }
 
 /// Kurs fra a til b i grader (0 = nord).
@@ -15,6 +17,16 @@ pub fn bearing(a: LatLon, b: LatLon) -> f64 {
     let y = ((b[1] - a[1]) * D2R).sin() * (b[0] * D2R).cos();
     let x = (a[0] * D2R).cos() * (b[0] * D2R).sin() - (a[0] * D2R).sin() * (b[0] * D2R).cos() * ((b[1] - a[1]) * D2R).cos();
     (y.atan2(x) / D2R + 360.0) % 360.0
+}
+
+/// Punktet `dist` meter fra `from` i retning `bearing_deg` (0 = nord). Sfærisk — rigeligt præcist til kortvisning.
+pub fn destination(from: LatLon, bearing_deg: f64, dist: f64) -> LatLon {
+    let d = dist / EARTH_R;
+    let b = bearing_deg * D2R;
+    let (lat1, lon1) = (from[0] * D2R, from[1] * D2R);
+    let lat2 = (lat1.sin() * d.cos() + lat1.cos() * d.sin() * b.cos()).asin();
+    let lon2 = lon1 + (b.sin() * d.sin() * lat1.cos()).atan2(d.cos() - lat1.sin() * lat2.sin());
+    [lat2 / D2R, lon2 / D2R]
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -130,6 +142,12 @@ pub fn to_grid(lat: f64, lon: f64) -> (f64, f64) {
     ((x - s.x0) / GRID_RES, (s.y0 - y) / GRID_RES)
 }
 
+/// Ligger punktet inden for DMI's radar-composite?
+pub fn in_grid(lat: f64, lon: f64) -> bool {
+    let (c, r) = to_grid(lat, lon);
+    c >= 0.0 && r >= 0.0 && c <= (GRID_NX - 1) as f64 && r <= (GRID_NY - 1) as f64
+}
+
 pub fn merc_y(lat: f64) -> f64 {
     (std::f64::consts::FRAC_PI_4 + lat * D2R / 2.0).tan().ln()
 }
@@ -147,5 +165,22 @@ mod tests {
         assert!(close(to_grid(59.827708427801085, 20.735140174892805), (1983.0, 0.0)));
         assert!(close(to_grid(52.29427206432812, 4.379082700525593), (0.0, 1727.0)));
         assert!(close(to_grid(52.15916120505919, 18.893280870398133), (1983.0, 1727.0)));
+    }
+
+    #[test]
+    fn destination_roundtrip() {
+        let a = [56.46, 10.04];
+        let b = destination(a, 250.0, 30_000.0);
+        assert!((haversine(a, b) - 30_000.0).abs() < 1.0);
+        assert!((bearing(a, b) - 250.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn path_lookup() {
+        let p = Path::new(vec![[56.0, 10.0], [56.0, 10.1], [56.1, 10.1]]);
+        let mid = p.at(0.5);
+        assert!(mid.lat >= 56.0 && mid.lat <= 56.1 && (mid.lon - 10.1).abs() < 1e-9);
+        assert_eq!(p.slice(0.0, 1.0).len(), 3);
+        assert!(in_grid(56.46, 10.04) && !in_grid(40.0, 10.0));
     }
 }

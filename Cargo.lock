@@ -1786,7 +1786,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "regn-core"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "bitcode",
  "serde",
@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "regn-server"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "arc-swap",
  "axum",
@@ -1819,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "regn-web"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "bitcode",
  "console_error_panic_hook",

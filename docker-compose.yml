@@ -10,5 +10,12 @@ services:
       HOME_LAT: "${HOME_LAT:-56.4607}"
       HOME_LON: "${HOME_LON:-10.0364}"
       WORK_NAME: "${WORK_NAME:-Innovation Living}"
+      WORK_LAT: "${WORK_LAT:-}"
+      WORK_LON: "${WORK_LON:-}"
       ROUTE_VIA: "${ROUTE_VIA:-}"
-
+    # Hærdning: binæren skriver aldrig til disk og har ikke brug for nogen rettigheder.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

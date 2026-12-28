@@ -58,3 +58,6 @@ docker exec xcloud-site-260887-regn-cykel-1 /regn-server backtest
 
 ## Deploy
 xCloud: Deploy via Git (Docker Compose) med push-to-deploy. Hvert push til `main` bygger og genstarter automatisk. Slut-imaget er `FROM scratch` med én statisk binær; containeren kører skrivebeskyttet uden rettigheder.
+
+## Tjek hver nat
+GitHub kører `.github/bstack-checks.txt`, leder efter kendte sikkerhedshuller i pakkerne og starter containeren hver nat, når `main` er ændret, og hver mandag. Fejler noget, åbner den en sag, og sagen lukkes, når en nat er grøn.

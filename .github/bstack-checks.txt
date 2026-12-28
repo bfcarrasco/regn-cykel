@@ -1,0 +1,4 @@
+# The commands that gate a pull request. The nightly workflow runs the same list on a clean machine.
+cargo test --locked
+cargo clippy --all-targets --locked -- -D warnings
+cargo clippy -p regn-web --target wasm32-unknown-unknown --locked -- -D warnings
